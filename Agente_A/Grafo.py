@@ -15,47 +15,118 @@ class Estado(TypedDict):
 
 # 2. Instrucciones del orquestador.
 METAPROMPT = """
-TODO: describir cuándo seleccionar CHAT, RAG, B o END.
-TODO: pedir una sola etiqueta, sin explicaciones.
+Eres el orquestador del Agente A. Lee la solicitud original y los
+resultados anteriores. Elige el siguiente paso pendiente.
+
+CHAT: para preguntas generales, explicaciones, análisis o planes.
+RAG: para buscar información en Anillos.pdf y responder con evidencia.
+B: para tareas de Gmail o Google Calendar.
+END: cuando la solicitud esté resuelta o falte un dato que deba dar el usuario.
+
+Si hay varias tareas, elige primero la que produce la información
+necesaria para la siguiente. Usa los resultados anteriores para evitar
+repetir tareas. Si una acción fue rechazada, termina con END.
+
+Devuelve una sola etiqueta: CHAT, RAG, B o END.
+
+Si B ya intentó crear un borrador, enviar un correo o crear un evento,
+no vuelvas a pedir esa misma acción. Si fue rechazada o su resultado
+es incierto, devuelve END.
 """
 
 
 async def orquestador(estado: Estado):
-    # TODO: consultar el modelo con la solicitud y resultados anteriores.
-    # TODO: validar la respuesta contra CHAT, RAG, B y END.
-    raise NotImplementedError('Completar orquestador A.')
+    solicitud = estado["prompt_usuario"]
+    resultado_previo = estado.get("respuesta", "")
+
+    decision = await modelo().ainvoke([
+        ("system", METAPROMPT),
+        ("human", f"Solicitud original: {solicitud}\n"
+                  f"Resultados anteriores: {resultado_previo or 'Ninguno'}")
+    ])
+
+    ruta = decision.content.strip().upper()
+
+    if ruta not in {"CHAT", "RAG", "B", "END"}:
+        raise ValueError(f"El orquestador devolvió una ruta inválida: {ruta!r}")
+
+    print("Orquestador A:", ruta)
+    return {"especializado": ruta}
 
 
 async def nodo_chat(estado: Estado):
-    # TODO: enviar la solicitud y el contexto previo a chat().
-    # TODO: guardar la respuesta en el estado.
-    raise NotImplementedError('Completar nodo Chat.')
+    solicitud = estado["prompt_usuario"]
+    previo = estado.get("respuesta", "")
+
+    if previo:
+        solicitud += f"\n\nResultados anteriores:\n{previo}"
+
+    resultado = await chat(solicitud)
+    return {"respuesta": f"{previo}\n\nCHAT: {resultado}".strip()}
 
 
 async def nodo_rag(estado: Estado):
-    # TODO: consultar los documentos mediante rag().
-    # TODO: guardar la respuesta en el estado.
-    raise NotImplementedError('Completar nodo RAG.')
+    solicitud = estado["prompt_usuario"]
+    previo = estado.get("respuesta", "")
+
+    if previo:
+        solicitud += f"\n\nResultados anteriores:\n{previo}"
+
+    resultado = await rag(solicitud)
+    return {"respuesta": f"{previo}\n\nRAG: {resultado}".strip()}
 
 
 async def nodo_delegar(estado: Estado):
-    # TODO: enviar a B una solicitud específica con el contexto necesario.
-    # TODO: guardar la respuesta recibida por A2A.
-    raise NotImplementedError('Completar delegación A2A.')
+    solicitud = estado["prompt_usuario"]
+    previo = estado.get("respuesta", "")
+
+    mensaje = (
+        "Atiende la parte de correo o calendario de esta solicitud:\n"
+        f"{solicitud}"
+    )
+
+    if previo:
+        mensaje += f"\n\nResultados anteriores del Agente A:\n{previo}"
+
+    respuesta_b = await consultar_agente(URL_B, mensaje)
+    return {"respuesta": f"{previo}\n\nB: {respuesta_b}".strip()}
 
 
 def crear_grafo():
     grafo = StateGraph(Estado)
-    # TODO: registrar orquestador, CHAT, RAG y B con add_node().
-    # TODO: conectar START al orquestador.
-    # TODO: agregar las rutas permitidas con add_conditional_edges().
-    # TODO: conectar especialistas con el orquestador y finalizar con END.
-    # TODO: devolver grafo.compile().
-    raise NotImplementedError('Construir y compilar el grafo A.')
 
+    # 1. Registrar los nodos.
+    grafo.add_node("orquestador", orquestador)
+    grafo.add_node("CHAT", nodo_chat)
+    grafo.add_node("RAG", nodo_rag)
+    grafo.add_node("B", nodo_delegar)
 
-if __name__ == '__main__':
+    # 2. Empezar por el orquestador.
+    grafo.add_edge(START, "orquestador")
+
+    # 3. Seguir la ruta que el orquestador guardó en el estado.
+    grafo.add_conditional_edges(
+        "orquestador",
+        lambda estado: estado["especializado"],
+        {"CHAT": "CHAT", "RAG": "RAG", "B": "B", "END": END}
+    )
+
+    # 4. Volver al orquestador después de cada especialista.
+    grafo.add_edge("CHAT", "orquestador")
+    grafo.add_edge("RAG", "orquestador")
+    grafo.add_edge("B", "orquestador")
+
+    return grafo.compile()
+
+if __name__ == "__main__":
     from Configuracion import URL_A
     from A2A.Protocolo import servir
-    # TODO: crear el grafo y publicarlo en el servidor A2A de A.
-    raise NotImplementedError('Iniciar el servidor A2A del Agente A.')
+
+    habilidades = [
+        ("chat", "Chat", "Responde preguntas generales y elabora planes."),
+        ("rag", "Consulta documental", "Consulta Anillos.pdf y cita la página."),
+        ("delegar", "Correo y calendario", "Delega estas solicitudes al Agente B.")
+    ]
+
+    grafo = crear_grafo()
+    servir(grafo, "Agente A", "Coordina las consultas del usuario.", URL_A, habilidades)
